@@ -20,3 +20,7 @@ updates:
     groups:
       dev-dependencies:
         dependency-type: development
+    ignore:
+      # @types/node follows the Node major the action runs on (action.yml: node24).
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
