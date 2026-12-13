@@ -48,7 +48,7 @@ inputs:
     required: false
     default: "0.50"
   timeout-seconds:
-    description: Timeout of each call to the Claude API (the SDK retries 429 and 5xx twice).
+    description: Timeout of each call to the Claude API. 429, 5xx and connection failures are retried twice; a timeout is not.
     required: false
     default: "120"
 
