@@ -34,6 +34,7 @@ export type LlmErrorKind =
   | "refusal"
   | "truncated"
   | "invalid_output"
+  | "over_budget"
   | "unknown";
 
 /**
@@ -51,6 +52,8 @@ export class LlmError extends Error {
 }
 
 export interface LlmClient {
+  /** Exact input tokens the request would use. Throws LlmError on failure. */
+  countInputTokens(request: CompletionRequest): Promise<number>;
   /** Throws LlmError on every failure of the API or of the response. */
   complete(request: CompletionRequest): Promise<CompletionResponse>;
 }

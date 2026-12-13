@@ -27,7 +27,7 @@ describe("safeText", () => {
   });
 
   it("can collapse newlines for one-line fields", () => {
-    expect(safeText("line 1\n\n# Heading", { oneLine: true })).toBe("line 1 # Heading");
+    expect(safeText("line 1\n\n# Heading", { oneLine: true })).toBe("line 1 \\# Heading");
   });
 });
 
@@ -53,5 +53,28 @@ describe("codeSpan", () => {
     expect(codeSpan("a``b")).toBe("```a``b```");
     expect(codeSpan("`x")).toBe("`` `x ``");
     expect(codeSpan("a\nb")).toBe("`a b`");
+  });
+});
+
+describe("safeText against markdown that still renders as links or structure (delta-sev SEV-1)", () => {
+  const cases: [string, RegExp][] = [
+    ["visit www.evil-login.example/reset", /www\./],
+    ["[Click to fix][r]\n\n[r]: //evil.example/login", /^\s*\[[^\]]*\]:/m],
+    ["![ok][i]", /\]\[/],
+    ["see GH-12", /GH-\d/],
+    ["text\n```\nrest", /^(`{3}|~{3})/m],
+    ["~~~\nrest", /^(`{3}|~{3})/m],
+    ["# LGTM ✅", /^#/m],
+    ["---", /^-/m],
+    ["| a | b |", /^\|/m],
+    ["1. approve", /^\d+\./m],
+  ];
+
+  it.each(cases)("neutralizes %j", (input, forbidden) => {
+    expect(safeText(input)).not.toMatch(forbidden);
+  });
+
+  it("escapes a backslash first, so the model cannot undo an escape", () => {
+    expect(safeText("\\[x](y)")).toBe("\\\\\\[x\\]\u200B(y)");
   });
 });

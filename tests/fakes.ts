@@ -7,9 +7,23 @@ import type {
   PullRequestGateway,
 } from "../src/ports.js";
 
+/** Rough stand-in for the API count: 4 characters per token. */
+export const approxTokens = (request: CompletionRequest): number =>
+  Math.ceil((request.system.length + request.user.length) / 4);
+
 export class FakeLlm implements LlmClient {
   readonly requests: CompletionRequest[] = [];
-  constructor(private readonly respond: (request: CompletionRequest) => Promise<CompletionResponse>) {}
+  readonly counted: CompletionRequest[] = [];
+  constructor(
+    private readonly respond: (request: CompletionRequest) => Promise<CompletionResponse>,
+    private readonly count: (request: CompletionRequest) => Promise<number> = (r) =>
+      Promise.resolve(approxTokens(r)),
+  ) {}
+
+  countInputTokens(request: CompletionRequest): Promise<number> {
+    this.counted.push(request);
+    return this.count(request);
+  }
 
   complete(request: CompletionRequest): Promise<CompletionResponse> {
     this.requests.push(request);

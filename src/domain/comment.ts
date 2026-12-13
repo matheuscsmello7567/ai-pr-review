@@ -10,6 +10,7 @@ export const MARKER = "<!-- ai-pr-review -->";
 export const MAX_COMMENT_CHARS = 60_000;
 
 const MAX_SKIPPED_LISTED = 20;
+const MAX_PATH_SHOWN = 200;
 
 export type Report =
   | {
@@ -63,11 +64,18 @@ function renderFinding(finding: Finding): string {
   return lines.join("\n");
 }
 
+/** Long paths keep their start and end; the list must never push the comment past the cap. */
+function shorten(path: string): string {
+  return path.length <= MAX_PATH_SHOWN
+    ? path
+    : `${path.slice(0, 100)}…${path.slice(-(MAX_PATH_SHOWN - 101))}`;
+}
+
 function renderSkipped(skipped: readonly SkippedFile[]): string {
   if (skipped.length === 0) return "";
   const listed = skipped
     .slice(0, MAX_SKIPPED_LISTED)
-    .map((s) => `- ${codeSpan(s.path)}: ${REASON_TEXT[s.reason]}`);
+    .map((s) => `- ${codeSpan(shorten(s.path))}: ${REASON_TEXT[s.reason]}`);
   if (skipped.length > MAX_SKIPPED_LISTED) {
     listed.push(`- and ${String(skipped.length - MAX_SKIPPED_LISTED)} more`);
   }

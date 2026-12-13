@@ -132,3 +132,22 @@ describe("renderComment", () => {
     expect(body).toContain("and 5 more");
   });
 });
+
+describe("comment size with long file paths (delta-sev SEV-4)", () => {
+  const longPath = Array.from({ length: 14 }, () => "d".repeat(250)).join("/");
+  const skipped = Array.from({ length: 25 }, (_, i) => ({
+    path: `${longPath}/${String(i)}.ts`,
+    reason: "ignored" as const,
+  }));
+
+  it("stays under GitHub's limit for the nothing-to-review comment", () => {
+    expect(renderComment({ kind: "nothing", skipped }).length).toBeLessThanOrEqual(MAX_COMMENT_CHARS);
+  });
+
+  it("stays under GitHub's limit for a reviewed comment with many findings", () => {
+    const many = Array.from({ length: 30 }, () =>
+      f({ path: "p".repeat(500), explanation: "e".repeat(1_500), suggestion: "s".repeat(3_000) }),
+    );
+    expect(reviewed(many, { skipped }).length).toBeLessThanOrEqual(MAX_COMMENT_CHARS);
+  });
+});

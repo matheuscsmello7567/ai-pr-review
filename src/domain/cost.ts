@@ -60,6 +60,13 @@ export function inputCharBudget(limits: CostLimits, overheadChars: number): numb
   return Math.max(0, Math.min(limits.maxDiffChars, chars));
 }
 
+/** Most input tokens one run may send after reserving the full output cap. */
+export function allowedInputTokens(limits: CostLimits): number {
+  const price = priceOf(limits.model);
+  const leftUsd = limits.maxCostUsd - (limits.maxOutputTokens * price.outputPerMTok) / 1_000_000;
+  return Math.max(0, Math.floor((leftUsd * 1_000_000) / price.inputPerMTok + 1e-9));
+}
+
 export function actualCostUsd(model: string, inputTokens: number, outputTokens: number): number {
   const price = priceOf(model);
   return (inputTokens * price.inputPerMTok + outputTokens * price.outputPerMTok) / 1_000_000;

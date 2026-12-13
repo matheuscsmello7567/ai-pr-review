@@ -20,7 +20,11 @@ export interface GitHubRest {
       per_page: number;
       page: number;
     }): Promise<{
-      data: readonly { id: number; body?: string | undefined; user: { type: string } | null }[];
+      data: readonly {
+        id: number;
+        body?: string | undefined;
+        user: { type: string; login: string } | null;
+      }[];
     }>;
     createComment(params: {
       owner: string;
@@ -42,6 +46,9 @@ export interface PullRequestRef {
   readonly repo: string;
   readonly number: number;
 }
+
+/** The identity behind the default `github-token` (GITHUB_TOKEN). */
+export const BOT_LOGIN = "github-actions[bot]";
 
 const PER_PAGE = 100;
 /** GitHub's files endpoint stops at 3000 files; 30 pages of 100 cover it. */
@@ -80,9 +87,11 @@ export class GitHubGateway implements PullRequestGateway {
         per_page: PER_PAGE,
         page,
       });
-      // Only a bot's comment counts: a person who pastes the marker cannot make the
-      // action overwrite their comment.
-      const own = data.find((c) => c.user?.type === "Bot" && c.body?.startsWith(marker) === true);
+      // Only our own bot's comment counts: neither a person nor another app that
+      // pastes the marker can make the action overwrite their comment.
+      const own = data.find(
+        (c) => c.user?.type === "Bot" && c.user.login === BOT_LOGIN && c.body?.startsWith(marker) === true,
+      );
       if (own !== undefined) return own.id;
       if (data.length < PER_PAGE) break;
     }

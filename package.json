@@ -14,7 +14,7 @@
     "lint": "prettier --check . && eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage",
-    "check-dist": "npm run build && git diff --exit-code -- dist",
+    "check-dist": "node scripts/check-dist.mjs",
     "smoke": "node scripts/smoke.mjs",
     "example": "esbuild scripts/example-comment.ts --bundle --platform=node --format=esm --log-level=warning --outfile=node_modules/.cache/example.mjs && node node_modules/.cache/example.mjs"
   },

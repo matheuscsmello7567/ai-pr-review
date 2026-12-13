@@ -21,6 +21,10 @@ describe("decide", () => {
       level: "error",
       reason: expect.stringMatching(/pull_request_target/) as unknown,
     });
+    // Its own reason, not the generic "only pull_request" one.
+    expect(result).toMatchObject({
+      reason: expect.stringMatching(/secrets on pull requests from forks/) as unknown,
+    });
   });
 
   it("refuses events that are not pull requests", () => {

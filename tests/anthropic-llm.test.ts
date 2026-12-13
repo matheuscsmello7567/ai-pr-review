@@ -1,9 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AnthropicLlm,
   API_BASE_URL,
   DEFAULT_MAX_RETRIES,
+  RETRY_BASE_MS,
   toLlmError,
 } from "../src/adapters/anthropic-llm.js";
 import { LlmError, type CompletionRequest } from "../src/ports.js";
@@ -152,10 +153,96 @@ describe("AnthropicLlm", () => {
     }
   });
 
-  it("retries by default, so a single 429 or 5xx does not cost the review", () => {
-    expect(DEFAULT_MAX_RETRIES).toBe(2);
-    const client = new AnthropicLlm({ apiKey: KEY, timeoutMs: 1_000 });
-    expect(client).toBeInstanceOf(AnthropicLlm);
+  it("counts input tokens with the same request shape on the count_tokens endpoint", async () => {
+    const captured: Captured[] = [];
+    const tokens = await llm(fakeFetch(200, { input_tokens: 4321 }, captured)).countInputTokens(request);
+    expect(tokens).toBe(4321);
+    expect(captured[0]?.url).toBe("https://api.anthropic.com/v1/messages/count_tokens");
+    expect(captured[0]?.body).toMatchObject({
+      model: "claude-opus-5-5",
+      system: "system prompt",
+      output_config: { format: { type: "json_schema" } },
+    });
+    expect(captured[0]?.body).not.toHaveProperty("max_tokens");
+  });
+});
+
+describe("AnthropicLlm retries (delta-sev SEV-3)", () => {
+  function sequence(statuses: number[], calls: { n: number }): typeof fetch {
+    return () => {
+      const status = statuses[Math.min(calls.n, statuses.length - 1)] ?? 200;
+      calls.n++;
+      const payload =
+        status === 200 ? message() : errorBody(status === 429 ? "rate_limit_error" : "api_error");
+      return Promise.resolve(
+        new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } }),
+      );
+    };
+  }
+
+  const retrying = (f: typeof fetch, waits: number[], timeoutMs = 5_000) =>
+    new AnthropicLlm({
+      apiKey: KEY,
+      timeoutMs,
+      fetch: f,
+      sleep: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+
+  it("retries 429 and 5xx up to twice with backoff, then succeeds", async () => {
+    const calls = { n: 0 };
+    const waits: number[] = [];
+    const response = await retrying(sequence([429, 529, 200], calls), waits).complete(request);
+    expect(response.inputTokens).toBe(100);
+    expect(calls.n).toBe(3);
+    expect(waits).toEqual([RETRY_BASE_MS, RETRY_BASE_MS * 2]);
+  });
+
+  it("stops after the last retry and reports the failure", async () => {
+    const calls = { n: 0 };
+    expect(await kindOf(retrying(sequence([500], calls), []).complete(request))).toBe("server");
+    expect(calls.n).toBe(DEFAULT_MAX_RETRIES + 1);
+  });
+
+  it("never retries a timeout: the first attempt may still be billed", async () => {
+    let calls = 0;
+    const hang: typeof fetch = (_input, init) => {
+      calls++;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    };
+    expect(await kindOf(retrying(hang, [], 20).complete(request))).toBe("timeout");
+    expect(calls).toBe(1);
+  });
+
+  it("uses the global fetch by default (blocked in tests, so it fails as a connection error)", async () => {
+    const client = new AnthropicLlm({ apiKey: KEY, timeoutMs: 1_000, maxRetries: 0 });
+    expect(await kindOf(client.complete(request))).toBe("connection");
+  });
+
+  it("never retries a client error", async () => {
+    const calls = { n: 0 };
+    expect(await kindOf(retrying(sequence([400], calls), []).complete(request))).toBe("bad_request");
+    expect(calls.n).toBe(1);
+  });
+
+  it("waits for real by default", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls = { n: 0 };
+      const client = new AnthropicLlm({ apiKey: KEY, timeoutMs: 5_000, fetch: sequence([429, 200], calls) });
+      const pending = client.complete(request);
+      await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+      await pending;
+      expect(calls.n).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

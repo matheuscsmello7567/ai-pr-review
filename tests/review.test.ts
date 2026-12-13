@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { parseConfig, type Config } from "../src/config.js";
 import { MARKER } from "../src/domain/comment.js";
-import { LlmError, type ChangedFile, type CompletionResponse, type LlmErrorKind } from "../src/ports.js";
-import { runReview } from "../src/review.js";
+import {
+  LlmError,
+  type ChangedFile,
+  type CompletionRequest,
+  type CompletionResponse,
+  type LlmErrorKind,
+} from "../src/ports.js";
+import { MAX_COUNT_ROUNDS, runReview } from "../src/review.js";
 import { FakeLlm, FakePullRequest, MemoryLogger } from "./fakes.js";
 
 const NONCE = "0123456789abcdef0123456789abcdef";
@@ -27,8 +33,9 @@ const finding = (over: Record<string, unknown> = {}): Record<string, unknown> =>
 const setup = (
   respond: () => Promise<CompletionResponse>,
   files: readonly ChangedFile[] = [{ path: "src/a.ts", patch: "+save();" }],
+  count?: (request: CompletionRequest) => Promise<number>,
 ) => {
-  const llm = new FakeLlm(respond);
+  const llm = new FakeLlm(respond, count);
   const pr = new FakePullRequest(files);
   const logger = new MemoryLogger();
   return { llm, pr, logger, deps: { llm, pr, logger } };
@@ -123,6 +130,7 @@ describe("runReview", () => {
     "bad_request",
     "refusal",
     "truncated",
+    "over_budget",
     "unknown",
   ])("turns an API failure (%s) into a warning, not a failure", async (kind) => {
     const { pr, logger, deps } = setup(() => Promise.reject(new LlmError(kind, `boom ${kind}`)));
@@ -143,6 +151,84 @@ describe("runReview", () => {
     const outcome = await runReview(deps, { config: config(), title: "t", nonce: NONCE });
     expect(outcome).toEqual({ status: "warning", kind: "invalid_output" });
     expect([...pr.comments.values()][0]).not.toContain("approve");
+  });
+
+  it("measures the escaped prompt, not the raw patch (delta-sev SEV-2)", async () => {
+    // Every "<file" becomes "&lt;file": 3 chars longer each time.
+    const tricky = "<file".repeat(11_000);
+    const { llm, deps } = setup(
+      () => Promise.resolve(answer([])),
+      [
+        { path: "tricky.ts", patch: tricky },
+        { path: "small.ts", patch: "+ok" },
+      ],
+    );
+    await runReview(deps, { config: config(), title: "t", nonce: NONCE });
+    const sent = llm.requests[0];
+    expect(sent?.user).not.toContain("&lt;file&lt;file");
+    expect(sent?.user).toContain("+ok");
+  });
+
+  it("cuts the diff again when the exact token count is above the cap, then reviews", async () => {
+    const files = Array.from({ length: 10 }, (_, i) => ({
+      path: `f${String(i)}.ts`,
+      patch: "+" + "y".repeat(3_000),
+    }));
+    // The API says each char is a full token (e.g. CJK text): 4x the fake estimate.
+    const heavy = (r: CompletionRequest) => Promise.resolve(r.system.length + r.user.length);
+    const { llm, pr, deps } = setup(() => Promise.resolve(answer([])), files, heavy);
+    // $0.25 leaves $0.09 for input on Opus = 22 500 tokens.
+    const outcome = await runReview(deps, {
+      config: config({ "max-cost-usd": "0.25" }),
+      title: "t",
+      nonce: NONCE,
+    });
+    expect(outcome.status).toBe("reviewed");
+    expect(llm.counted.length).toBeGreaterThan(1);
+    const sent = llm.requests[0];
+    expect((sent?.system.length ?? 0) + (sent?.user.length ?? 0)).toBeLessThanOrEqual(22_500);
+    expect([...pr.comments.values()][0]).toMatch(/size or cost limit/);
+  });
+
+  it("gives up with a warning, and no model call, when the cap cannot be met", async () => {
+    const files = Array.from({ length: 10 }, (_, i) => ({
+      path: `f${String(i)}.ts`,
+      patch: "+" + "w".repeat(1_000),
+    }));
+    // Default config allows (0.50 - 0.16) / $4 per MTok = 85 000 input tokens; always one more.
+    const { llm, deps } = setup(
+      () => Promise.resolve(answer([])),
+      files,
+      () => Promise.resolve(85_001),
+    );
+    const outcome = await runReview(deps, { config: config(), title: "t", nonce: NONCE });
+    expect(outcome).toEqual({ status: "warning", kind: "over_budget" });
+    expect(llm.requests).toHaveLength(0);
+    expect(llm.counted).toHaveLength(MAX_COUNT_ROUNDS);
+  });
+
+  it("gives up when a cut leaves no file", async () => {
+    let calls = 0;
+    const { llm, deps } = setup(
+      () => Promise.resolve(answer([])),
+      [{ path: "a.ts", patch: "+" + "z".repeat(5_000) }],
+      () => Promise.resolve(++calls === 1 ? 1_000_000 : 1),
+    );
+    const outcome = await runReview(deps, { config: config(), title: "t", nonce: NONCE });
+    expect(outcome).toEqual({ status: "warning", kind: "over_budget" });
+    expect(llm.requests).toHaveLength(0);
+  });
+
+  it("turns a failed token count into a warning", async () => {
+    const { deps } = setup(
+      () => Promise.resolve(answer([])),
+      undefined,
+      () => Promise.reject(new LlmError("rate_limit", "429")),
+    );
+    expect(await runReview(deps, { config: config(), title: "t", nonce: NONCE })).toEqual({
+      status: "warning",
+      kind: "rate_limit",
+    });
   });
 
   it("lets programming errors through instead of hiding them as warnings", async () => {

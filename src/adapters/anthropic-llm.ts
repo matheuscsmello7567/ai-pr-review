@@ -1,16 +1,32 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { LlmError, type CompletionRequest, type CompletionResponse, type LlmClient } from "../ports.js";
+import {
+  LlmError,
+  type CompletionRequest,
+  type CompletionResponse,
+  type LlmClient,
+  type LlmErrorKind,
+} from "../ports.js";
 
 export interface AnthropicLlmOptions {
   readonly apiKey: string;
   readonly timeoutMs: number;
-  /** The SDK retries 408/409/429/5xx and connection errors with backoff. */
+  /** Extra attempts after a 429, a 5xx or a failed connection. Never after a timeout. */
   readonly maxRetries?: number;
   /** Injected in tests; production uses the global fetch. */
   readonly fetch?: typeof fetch;
+  /** Injected in tests; production waits for real. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 export const DEFAULT_MAX_RETRIES = 2;
+export const RETRY_BASE_MS = 2_000;
+
+/**
+ * Failures where the API produced no billed answer, so trying again cannot double the
+ * cost. A timeout is not here: the server may still finish and bill the first attempt.
+ * (The SDK's own retries are off because it also retries timeouts.)
+ */
+const RETRYABLE = new Set<LlmErrorKind>(["rate_limit", "server", "connection"]);
 
 /**
  * Fixed on purpose: the SDK would otherwise honor ANTHROPIC_BASE_URL from the
@@ -41,31 +57,53 @@ export function toLlmError(error: unknown): LlmError {
 
 export class AnthropicLlm implements LlmClient {
   private readonly client: Anthropic;
+  private readonly maxRetries: number;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: AnthropicLlmOptions) {
     this.client = new Anthropic({
       apiKey: options.apiKey,
       baseURL: API_BASE_URL,
       timeout: options.timeoutMs,
-      maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+      maxRetries: 0,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.sleep = options.sleep ?? ((ms): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  private async withRetry<T>(call: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await call();
+      } catch (error) {
+        const failure = toLlmError(error);
+        if (!RETRYABLE.has(failure.kind) || attempt >= this.maxRetries) throw failure;
+        await this.sleep(RETRY_BASE_MS * 2 ** attempt);
+      }
+    }
+  }
+
+  private params(request: CompletionRequest): Anthropic.MessageCountTokensParams {
+    return {
+      model: request.model,
+      system: request.system,
+      messages: [{ role: "user", content: request.user }],
+      // No tools: the model can only answer with JSON text, it cannot ask to run anything.
+      output_config: { format: { type: "json_schema", schema: { ...request.outputSchema } } },
+    };
+  }
+
+  /** Exact input tokens of the request, from the free count_tokens endpoint. */
+  async countInputTokens(request: CompletionRequest): Promise<number> {
+    const counted = await this.withRetry(() => this.client.messages.countTokens(this.params(request)));
+    return counted.input_tokens;
   }
 
   async complete(request: CompletionRequest): Promise<CompletionResponse> {
-    let message: Anthropic.Message;
-    try {
-      message = await this.client.messages.create({
-        model: request.model,
-        max_tokens: request.maxOutputTokens,
-        system: request.system,
-        messages: [{ role: "user", content: request.user }],
-        // No tools: the model can only answer with JSON text, it cannot ask to run anything.
-        output_config: { format: { type: "json_schema", schema: { ...request.outputSchema } } },
-      });
-    } catch (error) {
-      throw toLlmError(error);
-    }
+    const message = await this.withRetry(() =>
+      this.client.messages.create({ ...this.params(request), max_tokens: request.maxOutputTokens }),
+    );
 
     if (message.stop_reason === "refusal") {
       throw new LlmError("refusal", "the model declined the request");

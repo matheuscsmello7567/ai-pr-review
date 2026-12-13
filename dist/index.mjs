@@ -63085,6 +63085,8 @@ var LlmError = class extends Error {
 
 // src/adapters/anthropic-llm.ts
 var DEFAULT_MAX_RETRIES = 2;
+var RETRY_BASE_MS = 2e3;
+var RETRYABLE = /* @__PURE__ */ new Set(["rate_limit", "server", "connection"]);
 var API_BASE_URL = "https://api.anthropic.com";
 function toLlmError(error63) {
   if (error63 instanceof Anthropic.APIConnectionTimeoutError) {
@@ -63107,29 +63109,48 @@ function toLlmError(error63) {
 }
 var AnthropicLlm = class {
   client;
+  maxRetries;
+  sleep;
   constructor(options) {
     this.client = new Anthropic({
       apiKey: options.apiKey,
       baseURL: API_BASE_URL,
       timeout: options.timeoutMs,
-      maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+      maxRetries: 0,
       ...options.fetch === void 0 ? {} : { fetch: options.fetch }
     });
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve2) => setTimeout(resolve2, ms)));
+  }
+  async withRetry(call) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await call();
+      } catch (error63) {
+        const failure2 = toLlmError(error63);
+        if (!RETRYABLE.has(failure2.kind) || attempt >= this.maxRetries) throw failure2;
+        await this.sleep(RETRY_BASE_MS * 2 ** attempt);
+      }
+    }
+  }
+  params(request2) {
+    return {
+      model: request2.model,
+      system: request2.system,
+      messages: [{ role: "user", content: request2.user }],
+      // No tools: the model can only answer with JSON text, it cannot ask to run anything.
+      output_config: { format: { type: "json_schema", schema: { ...request2.outputSchema } } }
+    };
+  }
+  /** Exact input tokens of the request, from the free count_tokens endpoint. */
+  async countInputTokens(request2) {
+    const counted = await this.withRetry(() => this.client.messages.countTokens(this.params(request2)));
+    return counted.input_tokens;
   }
   async complete(request2) {
-    let message;
-    try {
-      message = await this.client.messages.create({
-        model: request2.model,
-        max_tokens: request2.maxOutputTokens,
-        system: request2.system,
-        messages: [{ role: "user", content: request2.user }],
-        // No tools: the model can only answer with JSON text, it cannot ask to run anything.
-        output_config: { format: { type: "json_schema", schema: { ...request2.outputSchema } } }
-      });
-    } catch (error63) {
-      throw toLlmError(error63);
-    }
+    const message = await this.withRetry(
+      () => this.client.messages.create({ ...this.params(request2), max_tokens: request2.maxOutputTokens })
+    );
     if (message.stop_reason === "refusal") {
       throw new LlmError("refusal", "the model declined the request");
     }
@@ -82866,6 +82887,7 @@ function date4(params) {
 }
 
 // src/adapters/github-gateway.ts
+var BOT_LOGIN = "github-actions[bot]";
 var PER_PAGE = 100;
 var MAX_FILE_PAGES = 30;
 var MAX_COMMENT_PAGES = 20;
@@ -82900,7 +82922,9 @@ var GitHubGateway = class {
         per_page: PER_PAGE,
         page
       });
-      const own2 = data.find((c) => c.user?.type === "Bot" && c.body?.startsWith(marker) === true);
+      const own2 = data.find(
+        (c) => c.user?.type === "Bot" && c.user.login === BOT_LOGIN && c.body?.startsWith(marker) === true
+      );
       if (own2 !== void 0) return own2.id;
       if (data.length < PER_PAGE) break;
     }
@@ -82950,6 +82974,11 @@ function inputCharBudget(limits, overheadChars) {
   const tokens = Math.floor(leftUsd * 1e6 / price.inputPerMTok + 1e-9);
   const chars = tokens * CHARS_PER_TOKEN - overheadChars;
   return Math.max(0, Math.min(limits.maxDiffChars, chars));
+}
+function allowedInputTokens(limits) {
+  const price = priceOf(limits.model);
+  const leftUsd = limits.maxCostUsd - limits.maxOutputTokens * price.outputPerMTok / 1e6;
+  return Math.max(0, Math.floor(leftUsd * 1e6 / price.inputPerMTok + 1e-9));
 }
 function actualCostUsd(model, inputTokens2, outputTokens) {
   const price = priceOf(model);
@@ -83078,7 +83107,13 @@ function decide(input2) {
 // src/domain/markdown.ts
 var ZWSP = "\u200B";
 function safeText(text, options = {}) {
-  let out = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/@/g, `@${ZWSP}`).replace(/\]\(/g, `]${ZWSP}(`).replace(/:\/\//g, `:${ZWSP}//`).replace(/#(?=\d)/g, `#${ZWSP}`);
+  let out = text.replace(/\\/g, "\\\\").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[[\]]/g, (bracket) => `\\${bracket}`).replace(/\\\]\(/g, `\\]${ZWSP}(`).replace(/@/g, `@${ZWSP}`).replace(/:\/\//g, `:${ZWSP}//`).replace(/\bwww\./gi, (www) => `${www.slice(0, 3)}${ZWSP}.`).replace(/#(?=\d)/g, `#${ZWSP}`).replace(/\bGH-(?=\d)/gi, (gh) => `${gh.slice(0, 2)}${ZWSP}-`);
+  out = out.split("\n").map(
+    (line) => line.replace(
+      /^(\s*)(?:([#+*|=~`-])|(\d+)([.)]))/,
+      (_m, space, mark, num, delim) => mark === void 0 ? `${space}${String(num)}\\${String(delim)}` : `${space}\\${mark}`
+    )
+  ).join("\n");
   if (options.oneLine === true) {
     out = out.replace(/\s+/g, " ").trim();
   }
@@ -83103,6 +83138,7 @@ function codeSpan(text) {
 var MARKER = "<!-- ai-pr-review -->";
 var MAX_COMMENT_CHARS = 6e4;
 var MAX_SKIPPED_LISTED = 20;
+var MAX_PATH_SHOWN = 200;
 function selectFindings(findings, minimum) {
   const shown = findings.filter((f) => atLeast(f.severity, minimum)).sort((a, b) => severityRank(b.severity) - severityRank(a.severity));
   return { shown, hidden: findings.length - shown.length };
@@ -83130,9 +83166,12 @@ function renderFinding(finding) {
   }
   return lines.join("\n");
 }
+function shorten(path9) {
+  return path9.length <= MAX_PATH_SHOWN ? path9 : `${path9.slice(0, 100)}\u2026${path9.slice(-(MAX_PATH_SHOWN - 101))}`;
+}
 function renderSkipped(skipped) {
   if (skipped.length === 0) return "";
-  const listed = skipped.slice(0, MAX_SKIPPED_LISTED).map((s) => `- ${codeSpan(s.path)}: ${REASON_TEXT[s.reason]}`);
+  const listed = skipped.slice(0, MAX_SKIPPED_LISTED).map((s) => `- ${codeSpan(shorten(s.path))}: ${REASON_TEXT[s.reason]}`);
   if (skipped.length > MAX_SKIPPED_LISTED) {
     listed.push(`- and ${String(skipped.length - MAX_SKIPPED_LISTED)} more`);
   }
@@ -83199,8 +83238,7 @@ Nothing to review: no file in this pull request has a diff the action can send.$
 
 // src/domain/diff.ts
 import path8 from "node:path";
-var FILE_TAG_OVERHEAD = 24;
-function selectFiles(files, ignore, maxChars, overheadPerFile = 0) {
+function selectFiles(files, ignore, maxChars, sizeOf = (file2) => file2.patch.length + file2.path.length) {
   const included = [];
   const skipped = [];
   let totalChars = 0;
@@ -83210,11 +83248,12 @@ function selectFiles(files, ignore, maxChars, overheadPerFile = 0) {
     } else if (file2.patch === void 0 || file2.patch === "") {
       skipped.push({ path: file2.path, reason: "no-patch" });
     } else {
-      const size = file2.patch.length + file2.path.length + overheadPerFile;
+      const candidate = { path: file2.path, patch: file2.patch };
+      const size = sizeOf(candidate);
       if (totalChars + size > maxChars) {
         skipped.push({ path: file2.path, reason: "budget" });
       } else {
-        included.push({ path: file2.path, patch: file2.patch });
+        included.push(candidate);
         totalChars += size;
       }
     }
@@ -83230,6 +83269,11 @@ function neutralize(text) {
 }
 function attribute(text) {
   return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function fileBlock(file2) {
+  return `<file path="${attribute(file2.path)}">
+${neutralize(file2.patch)}
+</file>`;
 }
 function buildPrompt(input2) {
   const system = [
@@ -83247,9 +83291,7 @@ function buildPrompt(input2) {
   ].join("\n");
   const parts = [`<${BLOCK} id="${input2.nonce}">`, `<title>${neutralize(input2.title)}</title>`];
   for (const file2 of input2.files) {
-    parts.push(`<file path="${attribute(file2.path)}">
-${neutralize(file2.patch)}
-</file>`);
+    parts.push(fileBlock(file2));
   }
   parts.push(`</${BLOCK} id="${input2.nonce}">`);
   return { system, user: parts.join("\n") };
@@ -83331,8 +83373,12 @@ var WARNING_TEXT = {
   refusal: "The model declined to review this diff.",
   truncated: "The answer hit max-output-tokens before it was complete.",
   invalid_output: "The model answer did not match the review format and was discarded.",
+  over_budget: "Even a reduced diff would cost more than max-cost-usd.",
   unknown: "The Claude API call failed."
 };
+var blockSize = (file2) => fileBlock(file2).length;
+var MAX_COUNT_ROUNDS = 3;
+var SHRINK_MARGIN = 0.9;
 async function upsert(pr, body) {
   const id = await pr.findOwnComment(MARKER);
   if (id === void 0) {
@@ -83341,34 +83387,58 @@ async function upsert(pr, body) {
     await pr.updateComment(id, body);
   }
 }
-async function runReview(deps, input2) {
+async function fitToBudget(deps, input2, first) {
   const { config: config2 } = input2;
-  const files = await deps.pr.listChangedFiles();
-  const empty = buildPrompt({ title: input2.title, files: [], language: config2.language, nonce: input2.nonce });
-  const budget = inputCharBudget(config2, empty.system.length + empty.user.length);
-  const selection = selectFiles(files, config2.ignore, budget, FILE_TAG_OVERHEAD);
-  if (selection.included.length === 0) {
-    await upsert(deps.pr, renderComment({ kind: "nothing", skipped: selection.skipped }));
-    deps.logger.notice("Nothing to review: no file with a diff fits the inputs.");
-    return { status: "nothing" };
-  }
-  const prompt = buildPrompt({
-    title: input2.title,
-    files: selection.included,
-    language: config2.language,
-    nonce: input2.nonce
-  });
-  deps.logger.info(
-    `Reviewing ${String(selection.included.length)} file(s), ${String(selection.totalChars)} chars, with ${config2.model}.`
-  );
-  try {
-    const response = await deps.llm.complete({
+  const files = first.included.map((f) => ({ path: f.path, patch: f.patch }));
+  const allowed = allowedInputTokens(config2);
+  let selection = first;
+  for (let round = 1; ; round++) {
+    const prompt = buildPrompt({
+      title: input2.title,
+      files: selection.included,
+      language: config2.language,
+      nonce: input2.nonce
+    });
+    const request2 = {
       model: config2.model,
       system: prompt.system,
       user: prompt.user,
       maxOutputTokens: config2.maxOutputTokens,
       outputSchema: OUTPUT_JSON_SCHEMA
-    });
+    };
+    const tokens = await deps.llm.countInputTokens(request2);
+    if (tokens <= allowed) return { selection, request: request2 };
+    if (round >= MAX_COUNT_ROUNDS) {
+      throw new LlmError(
+        "over_budget",
+        `${String(tokens)} input tokens exceed the ${String(allowed)} allowed`
+      );
+    }
+    const budget = Math.floor(selection.totalChars * (allowed / tokens) * SHRINK_MARGIN);
+    const again = selectFiles(files, [], budget, blockSize);
+    if (again.included.length === 0) {
+      throw new LlmError("over_budget", "no file fits under max-cost-usd");
+    }
+    selection = { ...again, skipped: [...first.skipped, ...again.skipped] };
+  }
+}
+async function runReview(deps, input2) {
+  const { config: config2 } = input2;
+  const files = await deps.pr.listChangedFiles();
+  const empty = buildPrompt({ title: input2.title, files: [], language: config2.language, nonce: input2.nonce });
+  const budget = inputCharBudget(config2, empty.system.length + empty.user.length);
+  const first = selectFiles(files, config2.ignore, budget, blockSize);
+  if (first.included.length === 0) {
+    await upsert(deps.pr, renderComment({ kind: "nothing", skipped: first.skipped }));
+    deps.logger.notice("Nothing to review: no file with a diff fits the inputs.");
+    return { status: "nothing" };
+  }
+  try {
+    const { selection, request: request2 } = await fitToBudget(deps, input2, first);
+    deps.logger.info(
+      `Reviewing ${String(selection.included.length)} file(s), ${String(selection.totalChars)} chars, with ${config2.model}.`
+    );
+    const response = await deps.llm.complete(request2);
     const review = parseModelOutput(response.text, new Set(selection.included.map((f) => f.path)));
     const { shown, hidden } = selectFindings(review.findings, config2.minSeverity);
     const costUsd = actualCostUsd(config2.model, response.inputTokens, response.outputTokens);

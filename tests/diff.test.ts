@@ -47,7 +47,7 @@ describe("selectFiles", () => {
 
   it("counts the path and a per-file overhead, so many tiny files still hit the budget", () => {
     const files = Array.from({ length: 10 }, (_, i) => file(`f${String(i)}.ts`, "+"));
-    const result = selectFiles(files, [], 100, 14);
+    const result = selectFiles(files, [], 100, (f) => f.patch.length + f.path.length + 14);
     // each file: 1 (patch) + 5 (path) + 14 = 20 -> five fit in 100
     expect(result.included).toHaveLength(5);
     expect(result.skipped.filter((s) => s.reason === "budget")).toHaveLength(5);

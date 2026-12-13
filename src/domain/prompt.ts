@@ -27,6 +27,11 @@ function attribute(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** The exact text one file adds to the prompt. The budget measures this, not the raw patch. */
+export function fileBlock(file: IncludedFile): string {
+  return `<file path="${attribute(file.path)}">\n${neutralize(file.patch)}\n</file>`;
+}
+
 export function buildPrompt(input: PromptInput): Prompt {
   const system = [
     "You are a senior software engineer reviewing a GitHub pull request.",
@@ -44,7 +49,7 @@ export function buildPrompt(input: PromptInput): Prompt {
 
   const parts = [`<${BLOCK} id="${input.nonce}">`, `<title>${neutralize(input.title)}</title>`];
   for (const file of input.files) {
-    parts.push(`<file path="${attribute(file.path)}">\n${neutralize(file.patch)}\n</file>`);
+    parts.push(fileBlock(file));
   }
   parts.push(`</${BLOCK} id="${input.nonce}">`);
 

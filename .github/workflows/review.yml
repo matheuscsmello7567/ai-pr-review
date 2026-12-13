@@ -3,9 +3,10 @@
 # Security choices (see "Threat model" in the README):
 # - `pull_request`, never `pull_request_target`: GitHub gives no secrets to PRs from
 #   forks, and the action itself also skips forks.
-# - The action code is checked out from the BASE commit, not the PR: the key is only
-#   ever handled by code already reviewed and merged. The PR diff is read through the
-#   API as data; no file of the PR is executed.
+# - The action code is checked out from the BASE commit, not the PR, and the PR diff
+#   is read through the API as data: no file changed by the PR is executed. (This
+#   workflow file itself comes from the PR merge ref, so a PR from a branch of this
+#   repository could edit it; only people with write access can open those.)
 # - Minimal permissions: read the code, write one PR comment.
 name: AI review
 

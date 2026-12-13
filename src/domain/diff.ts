@@ -19,21 +19,19 @@ export interface FileSelection {
   readonly totalChars: number;
 }
 
-/** Characters the prompt adds around each patch: the <file path="..."> tags. */
-export const FILE_TAG_OVERHEAD = 24;
-
 /**
  * Chooses which patches go to the model. Ignored globs and files without a patch are
  * left out, and the sum of the patches never passes `maxChars`: a file that does not
  * fit is skipped whole (a cut patch would make the model review half a change), and
- * smaller files after it can still go in. Each file counts its patch, its path and
- * `overheadPerFile`, so a PR with thousands of tiny files cannot slip past the budget.
+ * smaller files after it can still go in. `sizeOf` is what one file really adds to the
+ * prompt (review.ts passes the rendered block: tags, escaped path and neutralized patch),
+ * so neither escaping nor thousands of tiny files can slip past the budget.
  */
 export function selectFiles(
   files: readonly ChangedFile[],
   ignore: readonly string[],
   maxChars: number,
-  overheadPerFile = 0,
+  sizeOf: (file: IncludedFile) => number = (file) => file.patch.length + file.path.length,
 ): FileSelection {
   const included: IncludedFile[] = [];
   const skipped: SkippedFile[] = [];
@@ -45,11 +43,12 @@ export function selectFiles(
     } else if (file.patch === undefined || file.patch === "") {
       skipped.push({ path: file.path, reason: "no-patch" });
     } else {
-      const size = file.patch.length + file.path.length + overheadPerFile;
+      const candidate = { path: file.path, patch: file.patch };
+      const size = sizeOf(candidate);
       if (totalChars + size > maxChars) {
         skipped.push({ path: file.path, reason: "budget" });
       } else {
-        included.push({ path: file.path, patch: file.patch });
+        included.push(candidate);
         totalChars += size;
       }
     }

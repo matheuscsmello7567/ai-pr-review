@@ -44,7 +44,7 @@ const pullRequest = (over: { head?: string | null; title?: string } = {}) => ({
   },
 });
 
-function restWith(comments: { id: number; body: string; user: { type: string } }[] = []) {
+function restWith(comments: { id: number; body: string; user: { type: string; login: string } }[] = []) {
   const posted: string[] = [];
   const rest: GitHubRest = {
     pulls: { listFiles: () => Promise.resolve({ data: [{ filename: "src/a.ts", patch: "+x" }] }) },
@@ -64,6 +64,7 @@ function restWith(comments: { id: number; body: string; user: { type: string } }
 }
 
 const okLlm: LlmClient = {
+  countInputTokens: () => Promise.resolve(100),
   complete: () =>
     Promise.resolve({
       text: JSON.stringify({
@@ -126,7 +127,10 @@ describe("run", () => {
 
   it("never writes the key to the log or the comment, even when the API fails", async () => {
     const { rest, posted } = restWith();
-    const failing: LlmClient = { complete: () => Promise.reject(new LlmError("rate_limit", "429")) };
+    const failing: LlmClient = {
+      countInputTokens: () => Promise.resolve(100),
+      complete: () => Promise.reject(new LlmError("rate_limit", "429")),
+    };
     const { env, core } = environment({ rest, llm: failing });
     await run(env);
     expect(core.outputs).toEqual({ status: "warning", findings: "0" });
