@@ -1,0 +1,42 @@
+{
+  "name": "ai-pr-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GitHub Action that reviews pull requests with the Claude API and posts one updatable comment with the findings.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "format": "prettier --write .",
+    "lint": "prettier --check . && eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --coverage",
+    "check-dist": "npm run build && git diff --exit-code -- dist",
+    "smoke": "node scripts/smoke.mjs",
+    "example": "esbuild scripts/example-comment.ts --bundle --platform=node --format=esm --log-level=warning --outfile=node_modules/.cache/example.mjs && node node_modules/.cache/example.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/matheuscsmello7567/ai-pr-review.git"
+  },
+  "dependencies": {
+    "@actions/core": "3.0.1",
+    "@actions/github": "9.1.1",
+    "@anthropic-ai/sdk": "1.20.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@vitest/coverage-v8": "5.1.2",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -2,3 +2,6 @@
 *.png binary
 *.gif binary
 *.jpg binary
+
+# The bundled action: committed, rebuilt and diffed by CI, collapsed in PR diffs.
+dist/** linguist-generated=true -diff

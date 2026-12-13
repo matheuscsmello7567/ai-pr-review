@@ -1,0 +1,40 @@
+# Dogfooding: this repository reviews its own pull requests with the action.
+#
+# Security choices (see "Threat model" in the README):
+# - `pull_request`, never `pull_request_target`: GitHub gives no secrets to PRs from
+#   forks, and the action itself also skips forks.
+# - The action code is checked out from the BASE commit, not the PR: the key is only
+#   ever handled by code already reviewed and merged. The PR diff is read through the
+#   API as data; no file of the PR is executed.
+# - Minimal permissions: read the code, write one PR comment.
+name: AI review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      # Local path on purpose: it points at the BASE checkout above, not at the PR head.
+      - uses: ./ # zizmor: ignore[self-repository]
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          language: English
+          min-severity: low

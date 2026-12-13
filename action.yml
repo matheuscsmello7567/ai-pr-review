@@ -1,0 +1,63 @@
+name: AI PR Review (Claude)
+description: Reviews a pull request with the Claude API and keeps one comment with the findings, updated on every push.
+author: matheuscsmello7567
+branding:
+  icon: eye
+  color: purple
+
+inputs:
+  anthropic-api-key:
+    description: >-
+      Anthropic API key. Pass it from the repository secret secrets.ANTHROPIC_API_KEY.
+      When it is empty (forks, Dependabot) the action skips with a notice instead of failing.
+    required: false
+  github-token:
+    description: "Token used to read the PR files and write the comment. Needs `pull-requests: write`."
+    required: false
+    default: ${{ github.token }}
+  model:
+    description: Claude model id.
+    required: false
+    default: claude-opus-5-5
+  language:
+    description: Language of the review text, e.g. `English` or `Brazilian Portuguese`.
+    required: false
+    default: English
+  ignore:
+    description: >-
+      Glob patterns of files never sent to the model, one per line. Replaces the default list
+      (lockfiles, dist/, build/, vendor/, minified files, source maps, snapshots).
+    required: false
+    default: ""
+  min-severity:
+    description: "Lowest severity shown in the comment: info, low, medium, high or critical."
+    required: false
+    default: low
+  max-diff-chars:
+    description: Most diff characters sent per run. Files that do not fit are listed as not reviewed.
+    required: false
+    default: "60000"
+  max-output-tokens:
+    description: Most tokens the model may write per run, thinking included.
+    required: false
+    default: "8000"
+  max-cost-usd:
+    description: >-
+      Hard cap on the worst-case cost of one run, in US dollars. The diff sent to the model is cut
+      so that input plus max-output-tokens can never cost more than this.
+    required: false
+    default: "0.50"
+  timeout-seconds:
+    description: Timeout of each call to the Claude API (the SDK retries 429 and 5xx twice).
+    required: false
+    default: "120"
+
+outputs:
+  status:
+    description: "reviewed, warning (API failure, PR not blocked), nothing (no diff to send) or skipped."
+  findings:
+    description: Number of findings shown in the comment.
+
+runs:
+  using: node24
+  main: dist/index.mjs
