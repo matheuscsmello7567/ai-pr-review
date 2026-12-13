@@ -48,7 +48,7 @@ jobs:
       pull-requests: write
     steps:
       # Pin to a full commit SHA, like any third-party action.
-      - uses: matheuscsmello7567/ai-pr-review@<commit-sha> # v0.1.0
+      - uses: matheuscsmello7567/ai-pr-review@73c58fb485334f18e8354c037e3435d075f054c0 # v0.1.0
         with:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           language: Brazilian Portuguese # optional
